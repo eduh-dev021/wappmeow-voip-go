@@ -17,6 +17,10 @@ export interface VoipClientLike {
     voip: {
         setExternalAudioMode(callId: string, enabled: boolean): void
         feedLiveAudio(callId: string, data: Float32Array): number
+        /** Live-feed backlog in ms, when the plugin exposes it. */
+        getLiveBufferMs?(callId: string): number
+        /** Backpressure watermarks (pauseMs / resumeMs), when exposed. */
+        getFeedWatermarksMs?(): { pauseMs: number; resumeMs: number }
     }
 }
 
@@ -40,6 +44,8 @@ export interface PlayFileOptions {
     agc?: AgcOptions
     /** Frame push interval (default 60 ms). */
     frameMs?: number
+    /** Called once when playback aborts on an error; the timer never throws. */
+    onError?: (err: unknown) => void
 }
 
 /** Concatenates two Float32Arrays. */
@@ -54,6 +60,8 @@ function concatFloats(a: Float32Array, b: Float32Array): Float32Array {
 export interface LiveSourceOptions extends LivePipelineOptions {
     /** Push interval for feeding the call (default = frame_ms). */
     feedIntervalMs?: number
+    /** Called once when the live source aborts on an error; the timer never throws. */
+    onError?: (err: unknown) => void
 }
 
 interface ActivePlayback {
@@ -106,9 +114,30 @@ export class VoipGoBridge {
         const frameMs = options.frameMs ?? 60
         const engineRate = wire.engineRate
         const frameSamples = Math.round((engineRate * frameMs) / 1000)
-        this.client.voip.setExternalAudioMode(callId, true)
+        try {
+            this.client.voip.setExternalAudioMode(callId, true)
+        } catch (err) {
+            // e.g. remote-media calls reject external audio: fail before any timer exists
+            wire.close()
+            throw err
+        }
 
         const active: ActivePlayback = { timer: undefined as unknown as NodeJS.Timeout, wire, paused: false }
+        // Backpressure: the call consumes frames in real time, so feeding
+        // faster only overflows the plugin's live ring (which drops/skips
+        // audio). Feeding pauses at `pauseMs` of backlog and resumes below it.
+        const marks = this.client.voip.getFeedWatermarksMs?.() ?? { pauseMs: 120, resumeMs: 60 }
+        const pauseMs = Math.max(marks.pauseMs, frameMs * 2)
+        let fedMs = 0
+        let firstFeedAt = 0
+        let eof = false
+        let drainDeadline = Number.POSITIVE_INFINITY
+        const bufferedMs = (): number => {
+            const remote = this.client.voip.getLiveBufferMs?.(callId)
+            if (typeof remote === 'number' && remote >= 0) return remote
+            // no remote gauge: assume real-time consumption since the first frame
+            return firstFeedAt ? Math.max(0, fedMs - (Date.now() - firstFeedAt)) : 0
+        }
         // Frame accumulator: partial decoder reads are joined until a
         // full frameSamples frame is ready, so the call clock is fed
         // exact frames and the downstream engine pacing stays clean.
@@ -116,23 +145,37 @@ export class VoipGoBridge {
         const timer = setInterval(() => {
             try {
                 if (active.paused) return
-                const chunk = wire.read(frameSamples * 2)
-                if (chunk !== null && chunk.length > 0) {
-                    pending = pending === null ? chunk : concatFloats(pending, chunk)
+                if (eof) {
+                    // Decoder is done: let the ring drain so the caller hears
+                    // the tail before external mode goes off.
+                    if (bufferedMs() <= 40 || Date.now() >= drainDeadline) this.stopFile(callId)
+                    return
                 }
-                while (pending !== null && pending.length >= frameSamples) {
-                    const frame = pending.subarray(0, frameSamples)
-                    this.feed(callId, frame)
-                    pending = pending.length === frameSamples ? null : pending.slice(frameSamples)
-                }
-                if (chunk === null) {
-                    // decoder EOF: flush any partial tail, then stop
-                    if (pending !== null && pending.length > 0) this.feed(callId, pending)
-                    this.stopFile(callId)
+                if (bufferedMs() >= pauseMs) return
+                while (!eof && bufferedMs() < pauseMs) {
+                    const chunk = wire.read(frameSamples)
+                    if (chunk === null) {
+                        // decoder EOF: flush any partial tail, then drain
+                        eof = true
+                        if (pending !== null && pending.length > 0) this.feed(callId, pending)
+                        pending = null
+                        drainDeadline = Date.now() + bufferedMs() + 1500
+                        break
+                    }
+                    if (chunk.length > 0) pending = pending === null ? chunk : concatFloats(pending, chunk)
+                    while (pending !== null && pending.length >= frameSamples) {
+                        const frame = pending.subarray(0, frameSamples)
+                        if (!firstFeedAt) firstFeedAt = Date.now()
+                        this.feed(callId, frame)
+                        fedMs += frameMs
+                        pending = pending.length === frameSamples ? null : pending.slice(frameSamples)
+                    }
                 }
             } catch (err) {
+                // A timer callback must never throw (it would take down the
+                // host process); surface the failure and stop cleanly.
                 this.stopFile(callId)
-                throw err
+                this.reportError(err, options.onError)
             }
         }, frameMs)
         active.timer = timer
@@ -181,11 +224,22 @@ export class VoipGoBridge {
                 const frame = pipeline.pull()
                 if (frame && frame.length > 0) this.feed(callId, frame)
             } catch (err) {
+                // never throw from a timer: surface and stop cleanly
                 this.stopLiveSource(callId)
-                throw err
+                this.reportError(err, options.onError)
             }
         }, interval)
         this.lives.set(callId, { timer, pipeline })
+    }
+
+    /** Reports an abort without throwing from a timer context. */
+    private reportError(err: unknown, onError?: (err: unknown) => void): void {
+        try {
+            onError?.(err)
+        } catch {
+            // a failing listener must not mask the original error
+        }
+        if (!onError) console.warn('[wappmeow-voip-go] source stopped by error:', err)
     }
 
     /** Pushes live chunk data for a call started with startLiveSource. */

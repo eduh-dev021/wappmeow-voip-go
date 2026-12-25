@@ -1,6 +1,6 @@
 {
     "name": "@eduh_dev021/wappmeow-voip-go",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "description": "Go-powered audio/video engine for @eduh_dev021/wappmeow-voip \u2014 48 kHz float DSP, windowed-sinc resampler, AGC, H.264 max-quality encoding via koffi FFI",
     "license": "MIT",
     "author": {
