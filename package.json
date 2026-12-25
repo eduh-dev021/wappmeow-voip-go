@@ -1,0 +1,66 @@
+{
+    "name": "@eduh_dev021/wappmeow-voip-go",
+    "version": "0.1.0",
+    "description": "Go-powered audio/video engine for @eduh_dev021/wappmeow-voip — 48 kHz float DSP, windowed-sinc resampler, AGC, H.264 max-quality encoding via koffi FFI",
+    "license": "MIT",
+    "author": {
+        "name": "eduh_dev021",
+        "email": "kentakakura021028@gmail.com",
+        "url": "https://www.npmjs.com/~eduh_dev021"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/eduh-dev021/wappmeow-voip-go.git"
+    },
+    "bugs": {
+        "url": "https://github.com/eduh-dev021/wappmeow-voip-go/issues"
+    },
+    "homepage": "https://github.com/eduh-dev021/wappmeow-voip-go#readme",
+    "main": "dist/index.js",
+    "module": "dist/esm/index.js",
+    "types": "dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "require": "./dist/index.js",
+            "import": "./dist/esm/index.js",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist",
+        "prebuilds"
+    ],
+    "engines": {
+        "node": ">=20.9.0"
+    },
+    "scripts": {
+        "build:go": "bash scripts/build-go.sh",
+        "build:ts": "tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && node scripts/finalize-esm.cjs",
+        "build": "npm run build:ts",
+        "test": "node --import tsx --test \"__tests__/**/*.test.ts\"",
+        "typecheck": "tsc --noEmit"
+    },
+    "dependencies": {
+        "koffi": "^2.9.0"
+    },
+    "keywords": [
+        "whatsapp",
+        "wappmeow",
+        "voip",
+        "audio",
+        "video",
+        "go",
+        "napi",
+        "ffi",
+        "opus",
+        "h264",
+        "resampler",
+        "webrtc"
+    ],
+    "devDependencies": {
+        "@types/node": "^26.6.12",
+        "tsx": "^4.23.16",
+        "typescript": "^7.1.2"
+    }
+}
