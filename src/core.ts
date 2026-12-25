@@ -96,8 +96,12 @@ export function resolveLibPath(explicit?: string): string {
     if (explicit && existsSync(explicit)) return explicit
     const fromEnv = process.env['WAGO_LIB_PATH']
     if (fromEnv && existsSync(fromEnv)) return fromEnv
+    // CJS build: dist/core.js -> dist/../prebuilds = package root.
+    // ESM build: dist/esm/core.js -> needs dist/esm/../../prebuilds.
+    // Both variants are listed; the missing ones simply fail existsSync.
     const candidates = [
         join(moduleDir(), '..', 'prebuilds', prebuiltName()),
+        join(moduleDir(), '..', '..', 'prebuilds', prebuiltName()),
         join(process.cwd(), 'prebuilds', prebuiltName())
     ]
     for (const c of candidates) {
